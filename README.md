@@ -29,7 +29,7 @@ When you upload with extra security turned on:
 
 Anyone with the full link can decrypt the file in their browser. Without the key, the server and anyone else only see random bytes.
 
-### 2. Your password never reaches the server
+### 2. Your browser sends a login key instead of your password
 
 From your password, the browser derives two values:
 
@@ -39,9 +39,11 @@ login key = "va1." + HMAC-SHA256(vault key, "vidlify-auth-v1")
 ```
 
 * The **login key** is sent instead of your password. The server stores a hash of it and uses it to check your login.
-* The **vault key** stays in your browser. It cannot be computed from the login key, because that would mean reversing HMAC-SHA256.
+* The **vault key** stays in your browser. It cannot be computed from the login key, because that would mean reversing HMAC-SHA256. The browser passes it to the next page after login through `sessionStorage`, uses it to open the vault and removes it. What the browser keeps is the master key of the vault (see 3).
 
 Accounts created before this change still have a hash of the plain password. On their next login the browser sends the plain password one last time together with the new login key, and the server switches the account over right away.
+
+With JavaScript turned off, the browser cannot do this step. The form then sends the plain password over HTTPS, the server derives the same login key from it (`login_key` in `pwauth.py`) and stores only the hash of that key.
 
 ### 3. Key vault: your file keys on every device
 
@@ -60,12 +62,13 @@ When you log in on another device, the browser derives the vault key from your p
 | --- | --- |
 | Encrypted file chunks | Your file keys |
 | The encrypted name, type and size | File names and contents of encrypted files |
-| A hash of your login key | Your password (after the switch described above) |
+| A hash of your login key | Your password (except in the two cases described above) |
 | The two encrypted vault blobs | Your vault key and master key |
 | File sizes and upload times | |
 
 ## Limits, honestly
 
+* **JavaScript has to be on.** Without it the login form sends the plain password to the server, see above.
 * **Lost password and lost recovery code.** If you reset your password with the recovery code, the vault cannot be opened any more and is deleted. Keys that are still saved in one of your browsers are stored again from there. Keys that exist nowhere else are gone. Nobody can get them back, including us.
 * **A web app trusts the code it is served.** If the Vidlify server were compromised, it could deliver changed JavaScript that reads your password. This is true for every encrypted web app. This repository and the checksums below let you check that the code you get is the published code.
 * **Metadata.** We can see that you uploaded an encrypted file, how big it is and when.

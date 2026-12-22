@@ -44,6 +44,42 @@ self.addEventListener("fetch", function (event) {
 
 var players = new Map();
 var TAG = 16;
+var VER = 2;
+/* decrypted media is data, never a page: if its address is opened as a page nothing in it may run or load */
+var SEALED = "sandbox; default-src 'none'";
+
+/* Only these media types play in the page, each one file that holds everything it needs. A playlist or manifest
+   (HLS, DASH, PLS, SMIL and the like) would make the browser load addresses the uploader chose. The page has the
+   same list (e2e.js), but this worker does not trust what a page tells it. */
+var PLAY_TYPES = [
+  "video/mp4", "video/webm", "video/ogg", "video/quicktime", "video/x-matroska", "video/x-m4v", "video/3gpp",
+  "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg", "audio/opus", "audio/wav",
+  "audio/x-wav", "audio/wave", "audio/flac", "audio/x-flac", "audio/webm"
+];
+function playType(mime) {
+  var t = String(mime || "").split(";")[0].trim().toLowerCase();
+  return PLAY_TYPES.indexOf(t) !== -1 ? t : "";
+}
+/* The first bytes have to be a real media container as well. A playlist is text and never passes. */
+function looksLikeMedia(buf) {
+  var b = new Uint8Array(buf);
+  var at = function (pos, text) {
+    for (var i = 0; i < text.length; i++) if (b[pos + i] !== text.charCodeAt(i)) return false;
+    return true;
+  };
+  var frame = function (pos) { return b[pos] === 0xff && (b[pos + 1] & 0xe0) === 0xe0; }; /* MP3 or AAC */
+  if (b.length < 16) return false;
+  if (at(4, "ftyp") || at(4, "styp") || at(4, "moov") || at(4, "mdat") || at(4, "free") || at(4, "wide") || at(4, "skip")) return true;
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return true; /* WebM, Matroska */
+  if (at(0, "OggS") || at(0, "fLaC") || (at(0, "RIFF") && at(8, "WAVE"))) return true;
+  if (at(0, "ID3")) {
+    /* tag in front of MP3, AAC or FLAC: the sound has to start right behind it, if that is in this piece */
+    var pos = 10 + ((b[6] & 0x7f) << 21 | (b[7] & 0x7f) << 14 | (b[8] & 0x7f) << 7 | (b[9] & 0x7f));
+    while (pos < b.length && b[pos] === 0) pos++;
+    return pos + 4 > b.length || frame(pos) || at(pos, "fLaC");
+  }
+  return frame(0);
+}
 
 function playIv(index) {
   var v = new Uint8Array(12);
@@ -61,14 +97,27 @@ function playKey(text) {
 self.addEventListener("message", function (event) {
   var d = event.data || {};
   if (d.type !== "e2e-play" || !/^[A-Za-z0-9_-]{8,40}$/.test(d.token || "")) return;
+  var port = event.ports && event.ports[0];
   players.forEach(function (p, t) { if (Date.now() - p.seen > 6 * 3600 * 1000) players.delete(t); });
+  var mime = playType(d.mime), from = null;
+  try { from = new URL(String(d.url), self.location.href); } catch (e) { from = null; }
+  /* a type that is not on the list is never played, and the encrypted file only comes from this site */
+  if (!mime || !from || from.origin !== self.location.origin || typeof d.keyText !== "string") {
+    players.delete(d.token);
+    if (port) port.postMessage({ refused: true, v: VER });
+    return;
+  }
   var old = players.get(d.token);
-  if (old && old.keyText === d.keyText) { old.seen = Date.now(); return; }
+  if (old && old.keyText === d.keyText) {
+    old.seen = Date.now();
+    if (port) { old.port = port; port.postMessage({ ready: true, v: VER }); }
+    return;
+  }
   players.set(d.token, {
-    keyText: d.keyText, key: playKey(d.keyText), url: d.url, total: d.total, chunk: d.chunk,
-    size: d.size, mime: d.mime || "application/octet-stream", cache: new Map(), seen: Date.now()
+    keyText: d.keyText, key: playKey(d.keyText), url: from.href, total: d.total, chunk: d.chunk,
+    size: d.size, mime: mime, cache: new Map(), seen: Date.now(), port: port || null, okJob: null
   });
-  if (event.ports && event.ports[0]) event.ports[0].postMessage({ ready: true });
+  if (port) port.postMessage({ ready: true, v: VER });
 });
 
 function plainPiece(p, index) {
@@ -92,6 +141,15 @@ function plainPiece(p, index) {
   return job;
 }
 
+/* true once the first decrypted bytes turned out to be a media container. Checked once per player. */
+function mediaOk(p) {
+  if (!p.okJob) {
+    p.okJob = plainPiece(p, 0).then(function (buf) { return looksLikeMedia(buf); });
+    p.okJob.catch(function () { p.okJob = null; });
+  }
+  return p.okJob;
+}
+
 self.addEventListener("fetch", function (event) {
   var url = new URL(event.request.url);
   var m = /^\/e2e-play\/([A-Za-z0-9_-]{8,40})\/media$/.exec(url.pathname);
@@ -99,14 +157,24 @@ self.addEventListener("fetch", function (event) {
   var p = players.get(m[1]);
   if (!p) { event.respondWith(new Response("Reload the page to play this file again.", { status: 404 })); return; }
   p.seen = Date.now();
+  event.respondWith(mediaOk(p).then(function (ok) {
+    if (ok) return mediaResponse(p, event.request);
+    players.delete(m[1]);
+    if (p.port) { try { p.port.postMessage({ refused: true, v: VER }); } catch (e) { /* page is gone */ } }
+    return new Response("This file cannot be played here.", { status: 415, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+  }, function () {
+    return new Response("This part could not be loaded.", { status: 502, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+  }));
+});
+
+function mediaResponse(p, request) {
   var size = p.size, plain = p.chunk - TAG;
-  var range = /^bytes=(\d*)-(\d*)$/.exec(event.request.headers.get("Range") || "");
+  var range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("Range") || "");
   var start = range && range[1] ? parseInt(range[1], 10) : 0;
   var end = range && range[2] ? Math.min(parseInt(range[2], 10), size - 1) : size - 1;
   if (range && !range[1] && range[2]) { start = Math.max(0, size - parseInt(range[2], 10)); end = size - 1; }
   if (start >= size || start > end) {
-    event.respondWith(new Response(null, { status: 416, headers: { "Content-Range": "bytes */" + size } }));
-    return;
+    return new Response(null, { status: 416, headers: { "Content-Range": "bytes */" + size } });
   }
   var piece = Math.floor(start / plain), lastPiece = Math.floor(end / plain);
   var body = new ReadableStream({
@@ -123,8 +191,8 @@ self.addEventListener("fetch", function (event) {
   }, { highWaterMark: 1 });
   var headers = {
     "Content-Type": p.mime, "Accept-Ranges": "bytes", "Content-Length": String(end - start + 1),
-    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"
+    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": SEALED
   };
   if (range) headers["Content-Range"] = "bytes " + start + "-" + end + "/" + size;
-  event.respondWith(new Response(body, { status: range ? 206 : 200, headers: headers }));
-});
+  return new Response(body, { status: range ? 206 : 200, headers: headers });
+}
