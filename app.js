@@ -117,7 +117,8 @@ window.vidlifyTr = tr;
   if (chat) {
     var fmtTime = function (ts) {
       try {
-        return new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+        var l = document.documentElement.lang || "en";
+        return new Date(ts * 1000).toLocaleString(l === "en" ? "en-GB" : l + "-u-nu-latn", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
       } catch (e) { return ""; }
     };
     Array.prototype.forEach.call(chat.querySelectorAll("time[data-ts]"), function (t) {
@@ -136,6 +137,7 @@ window.vidlifyTr = tr;
       li.setAttribute("data-id", m.id);
       var bubble = document.createElement("div");
       bubble.className = "msg-bubble";
+      bubble.dir = "auto";
       bubble.textContent = m.body;
       var meta = document.createElement("div");
       meta.className = "msg-meta";
@@ -513,7 +515,7 @@ window.vidlifyTr = tr;
         if (start === null) start = t;
         var k = Math.min(1, (t - start) / 800);
         var v = target * (1 - Math.pow(1 - k, 3));
-        el.textContent = v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
+        el.textContent = v.toLocaleString((document.documentElement.lang || "en") + "-u-nu-latn", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
         if (k < 1) requestAnimationFrame(step);
       };
       el.textContent = (0).toFixed(decimals) + suffix;
@@ -544,7 +546,7 @@ window.vidlifyTr = tr;
       maxBytes = parseInt(o.dataset.maxMb, 10) * 1024 * 1024;
       form.dataset.maxLabel = o.dataset.maxLabel;
       var sub = form.querySelector(".dz-limit");
-      if (sub) sub.textContent = o.dataset.maxLabel;
+      if (sub) sub.textContent = tr("Any type of file, up to " + o.dataset.maxLabel + " per file");
       var same = spaceSel.value === startSpace;
       form.dataset.folder = same ? startFolder : "";
       var fIn = form.querySelector('input[name="folder"]');
@@ -634,9 +636,17 @@ window.vidlifyTr = tr;
     var KIND_ICON = { video: "film", image: "image", audio: "audio", archive: "archive", text: "text", pdf: "pdf", other: "file" };
     var CHECK = svg("check", 18, "up-check");
 
+    function dec(n, d) {
+      try { return n.toLocaleString((document.documentElement.lang || "en") + "-u-nu-latn", { minimumFractionDigits: d, maximumFractionDigits: d }); }
+      catch (e) { return n.toFixed(d); }
+    }
+    function pctText(n) {
+      try { return (n / 100).toLocaleString((document.documentElement.lang || "en") + "-u-nu-latn", { style: "percent" }); } catch (e) { return n + "%"; }
+    }
     function fmtSize(bytes) {
-      if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
-      if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+      if (!bytes) return "0 KB";
+      if (bytes >= 1073741824) return dec(bytes / 1073741824, 2) + " GB";
+      if (bytes >= 1048576) return dec(bytes / 1048576, 1) + " MB";
       return Math.max(1, Math.round(bytes / 1024)) + " KB";
     }
     function fmtTime(sec) {
@@ -1010,7 +1020,7 @@ window.vidlifyTr = tr;
         var secs = (Date.now() - started) / 1000;
         var rate = secs > 0.5 ? loaded / secs : 0;
         setBar(item, loaded / file.size);
-        setStatus(item, '<span class="up-pct">' + Math.floor(loaded / file.size * 100) + '%</span> · ' +
+        setStatus(item, '<span class="up-pct">' + pctText(Math.floor(loaded / file.size * 100)) + '</span> · ' +
           esc(tr("{0} of {1}", [fmtSize(loaded), fmtSize(file.size)])) +
           (rate ? " · " + fmtSize(rate) + "/s · " + esc(tr("{0} left", [fmtTime((file.size - loaded) / rate)])) : ""));
         updateTotal();
@@ -1519,8 +1529,49 @@ document.addEventListener("submit", function (e) {
   var per = parseInt(f.getAttribute("data-per1000"), 10) || 0;
   function upd() {
     var n = parseInt(v.value, 10) || 0, c = Math.floor(n * per / 1000);
-    out.textContent = Math.floor(c / 100) + "." + ("0" + (c % 100)).slice(-2) + " €";
+    var text;
+    try { text = (c / 100).toLocaleString((document.documentElement.lang || "en") + "-u-nu-latn", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    catch (e) { text = (c / 100).toFixed(2); }
+    out.textContent = text + " €";
   }
   v.addEventListener("input", upd);
   upd();
+})();
+
+// Android phones in the browser: once in a while a small card at the bottom offers the app from Google Play.
+// Not inside the app, not where somebody only watches or downloads something, logs in or pays.
+(function () {
+  var ua = navigator.userAgent || "", key = "vidlify-app-card", day = 86400000;
+  if (!/Android/i.test(ua) || !/Mobile/i.test(ua) || /VidlifyApp|; wv\)|bot|crawl|spider/i.test(ua)) return;
+  if (window.top !== window.self || window.matchMedia("(display-mode: standalone)").matches) return;
+  var path = location.pathname.replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/|$)/, "") || "/";
+  if (/^\/(v|f|s|unlock|login|register|forgot|recovery|storage|checkout|admin|report|cancel|app)(\/|$)/.test(path)) return;
+  var until = 0;
+  try { until = parseInt(localStorage.getItem(key), 10) || 0; } catch (e) { return; }  // cannot remember a "no": do not ask
+  if (until > Date.now()) return;
+  function rest(days) { try { localStorage.setItem(key, String(Date.now() + days * day)); } catch (e) { /* storage blocked */ } }
+
+  setTimeout(function () {
+    var a = document.activeElement, fb = document.querySelector(".fb-card:not([hidden])");
+    if (fb || document.querySelector("dialog[open]") || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+    var card = document.createElement("aside");
+    card.className = "appcard";
+    card.setAttribute("aria-label", tr("Vidlify for Android"));
+    card.innerHTML = '<div class="appcard-top"><span class="appcard-logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">' +
+      '<path d="M6 3.5v17a.5.5 0 0 0 .77.42l13.08-8.5a.5.5 0 0 0 0-.84L6.77 3.08A.5.5 0 0 0 6 3.5Z"/></svg></span>' +
+      '<div><b></b><p></p></div></div><div class="appcard-row"><button type="button" class="btn btn-ghost"></button>' +
+      '<a class="btn btn-primary" target="_blank" rel="noopener"></a></div>';
+    card.querySelector("b").textContent = tr("Vidlify for Android");
+    card.querySelector("p").textContent = tr("Share straight from your gallery, and uploads keep running in the background.");
+    var no = card.querySelector("button"), yes = card.querySelector("a");
+    no.textContent = tr("Not now");
+    yes.textContent = tr("Get the free app");
+    yes.href = "https://play.google.com/store/apps/details?id=to.vidlify.app";
+    function close(days) { rest(days); card.remove(); document.documentElement.classList.remove("has-appcard"); }
+    no.addEventListener("click", function () { close(30); });
+    yes.addEventListener("click", function () { setTimeout(function () { close(180); }, 300); });
+    document.body.appendChild(card);
+    document.documentElement.classList.add("has-appcard");
+    rest(3);  // seen but not answered: ask again in three days at the earliest
+  }, 4000);
 })();

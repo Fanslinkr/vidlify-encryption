@@ -520,9 +520,13 @@
     });
   }
 
+  function dec(n, d) {
+    try { return n.toLocaleString((document.documentElement.lang || "en") + "-u-nu-latn", { minimumFractionDigits: d, maximumFractionDigits: d }); }
+    catch (e) { return n.toFixed(d); }
+  }
   function fmtSize(bytes) {
-    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
-    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    if (bytes >= 1073741824) return dec(bytes / 1073741824, 2) + " GB";
+    if (bytes >= 1048576) return dec(bytes / 1048576, 1) + " MB";
     if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
     return bytes + " B";
   }
