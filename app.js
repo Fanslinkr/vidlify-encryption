@@ -345,11 +345,19 @@ window.vidlifyTr = tr;
     var d = box.querySelector("[data-expiry-date]");
     d.hidden = e.target.value !== "date";
     if (!d.hidden && !d.value) {
-      var t = new Date(Date.now() + 7 * 86400000);
+      // uploads without an account are deleted after a few days, a later end date would promise too much
+      var f = e.target.closest("form"), keep = f && f.dataset.guest === "1" ? parseInt(f.dataset.keepDays, 10) || 3 : 0;
+      var t = new Date(Date.now() + (keep || 7) * 86400000);
       d.value = t.toISOString().slice(0, 10);
+      if (keep) d.dataset.last = d.value;
     }
     var err = box.querySelector(".prot-error");
     if (err) err.hidden = true;
+  });
+  // no max attribute: the browser would refuse the form because of a field that is hidden or in a closed box
+  document.addEventListener("change", function (e) {
+    var last = e.target.matches && e.target.matches("[data-expiry-date]") && e.target.dataset.last;
+    if (last && e.target.value > last) e.target.value = last;
   });
   document.addEventListener("input", function (e) {
     if (e.target.name !== "password" || !e.target.closest("[data-prot]")) return;
@@ -674,6 +682,7 @@ window.vidlifyTr = tr;
     function refresh() {
       var open = items.filter(function (i) { return i.state === "queued"; });
       actions.classList.toggle("hidden", !items.length);
+      if (!items.length && totalBox) totalBox.classList.add("hidden");
       zone.classList.toggle("is-mini", !!items.length);
       if (countEl) {
         countEl.classList.toggle("hidden", !items.length);
@@ -993,9 +1002,9 @@ window.vidlifyTr = tr;
 
     function updateTotal() {
       var batch = items.filter(function (i) { return i.inBatch; });
-      var total = batch.reduce(function (s, i) { return s + i.file.size; }, 0);
-      var loaded = batch.reduce(function (s, i) { return s + (i.state === "done" || i.state === "error" ? i.file.size : i.loaded); }, 0);
-      var done = batch.filter(function (i) { return i.state === "done" || i.state === "error"; }).length;
+      var total = batch.reduce(function (s, i) { return s + (i.state === "error" ? 0 : i.file.size); }, 0);  // a refused file is not "done"
+      var loaded = batch.reduce(function (s, i) { return s + (i.state === "error" ? 0 : i.state === "done" ? i.file.size : i.loaded); }, 0);
+      var done = batch.filter(function (i) { return i.state === "done"; }).length;
       var pct = total ? Math.floor(loaded / total * 100) : 0;
       trackSpeed(loaded);
       totalBar.style.width = pct + "%";
@@ -1159,7 +1168,13 @@ window.vidlifyTr = tr;
         var tail = item.enc ? "#" + item.enc.text : "";
         var fullUrl = res.full_url + tail;
         if (item.enc) window.VE2E.remember(res.id, item.enc.text);
-        var keepCard = res.guest && document.getElementById("anon-keepcard");
+        var ends = res.guest && form.querySelector("[data-expiry]"), endText = "";   /* an end the visitor picked */
+        if (ends && ends.value !== "never") {
+          var endDay = ends.value === "date" && form.querySelector("[data-expiry-date]").value;
+          endText = endDay ? new Date(endDay + "T12:00").toLocaleDateString(document.documentElement.lang || undefined, { dateStyle: "long" })
+            : ends.options[ends.selectedIndex].text;
+        }
+        var keepCard = res.guest && !endText && document.getElementById("anon-keepcard");
         if (keepCard && !keepCard.open) {   /* popup: what an account would change for this link */
           var showKeep = function () {
             if (keepCard.dataset.shown) return;
@@ -1174,8 +1189,8 @@ window.vidlifyTr = tr;
             keepCard.addEventListener("click", function (ev) { if (ev.target === keepCard && keepCard.close) keepCard.close(); });
           }
         }
-        var guestTail = res.guest ? " " + tr("Kept for " + (form.dataset.keepDays || "3") + " days.") + " " +
-          (form.dataset.registerUrl && !keepCard ? '<a href="' + esc(form.dataset.registerUrl) + '">' + esc(tr("Keep it for good: create a free account")) + '</a> ' : "") : "";
+        var guestTail = res.guest ? " " + (endText ? esc(tr("Link works")) + ": " + esc(endText) + "." : tr("Kept for " + (form.dataset.keepDays || "3") + " days.")) + " " +
+          (form.dataset.registerUrl && !keepCard && !endText ? '<a href="' + esc(form.dataset.registerUrl) + '">' + esc(tr("Keep it for good: create a free account")) + '</a> ' : "") : "";
         var anonId = res.guest && document.querySelector(".anon-id");
         if (anonId) { anonId.textContent = res.id; anonId.closest("div").classList.add("is-real"); }
         setStatus(item, guestTail + (res.kind === "video" ? tr("Uploaded, the player is being prepared. ")

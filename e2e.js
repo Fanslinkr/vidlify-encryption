@@ -921,7 +921,7 @@
         var title = row.querySelector("[data-enc-title]");
         var placeholder = title && title.textContent.trim();
         if (title && (placeholder === "Encrypted file" || placeholder === tr("Encrypted file"))) title.textContent = meta.n || placeholder;
-        if (hint) hint.textContent = meta.t ? meta.t + "," : "";
+        if (hint) hint.textContent = meta.t || "";
         Array.prototype.forEach.call(row.querySelectorAll("a[data-enc-link]"), function (a) { a.href = a.href.split("#")[0] + "#" + text; });
         Array.prototype.forEach.call(row.querySelectorAll("[data-copy-text]"), function (b) {
           b.setAttribute("data-copy-text", b.getAttribute("data-copy-text").split("#")[0] + "#" + text);
