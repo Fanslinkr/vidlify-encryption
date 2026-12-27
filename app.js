@@ -1552,7 +1552,7 @@ document.addEventListener("submit", function (e) {
   function rest(days) { try { localStorage.setItem(key, String(Date.now() + days * day)); } catch (e) { /* storage blocked */ } }
 
   setTimeout(function () {
-    var a = document.activeElement, fb = document.querySelector(".fb-card:not([hidden])");
+    var a = document.activeElement, fb = document.querySelector(".fb-card:not([hidden])");  // also the support card
     if (fb || document.querySelector("dialog[open]") || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
     var card = document.createElement("aside");
     card.className = "appcard";
