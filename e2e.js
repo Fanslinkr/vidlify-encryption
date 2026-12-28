@@ -17,7 +17,7 @@
   var GUEST = "vidlify-keys", ACCT = "vidlify-keys:", FRESH = "vidlify-keys-new:", HOLD = "vidlify-keys-unclaimed";
   /* two markers without keys in them. Their names do not start with "vidlify-keys", so "does this browser hold
      any key" is simply: is there an entry whose name starts with "vidlify-keys" */
-  var HOLD_SEEN = "vidlify-keylist-seen", SORTED = "vidlify-keylist-sorted";
+  var HOLD_SEEN = "vidlify-keylist-seen", SORTED = "vidlify-keylist-sorted", ASKED = "vidlify-keylist-asked";
   var userMeta = document.querySelector('meta[name="vidlify-user"]');
   var uid = userMeta ? userMeta.content : "";
   function tr(text) { return window.vidlifyTr ? window.vidlifyTr(text) : text; }
@@ -262,8 +262,11 @@
      belong to the account that is logged in now ("mine") and which to uploads without an account ("guest").
      Mine move to this account's lists, guest keys stay in the shared list, the rest is set aside for its owner. */
   function sortOldKeys() {
-    if (!uid) return Promise.resolve();
-    var fromGuest = !ls(SORTED), seen = ls(HOLD_SEEN) || ",";
+    if (!uid) { ss(ASKED, null); return Promise.resolve(); }
+    /* An upload without an account moves into the account at the sign-up or login. Its key has to follow, so
+       keys in the shared list are looked up again once per login and whenever the list has changed. */
+    var names = uid + ":" + Object.keys(readMap(GUEST)).sort().join(","), waiting = names !== uid + ":" && ss(ASKED) !== names;
+    var fromGuest = !ls(SORTED) || waiting, seen = ls(HOLD_SEEN) || ",";
     var fromHold = seen.indexOf("," + uid + ",") === -1;
     var guest = fromGuest ? readMap(GUEST) : {}, hold = fromHold ? readMap(HOLD) : {};
     var pool = {}, id;
@@ -289,11 +292,19 @@
       for (id in rest) h[id] = rest[id];
       writeMap(HOLD, h);
       writeMap(GUEST, g);
+      ss(ASKED, uid + ":" + Object.keys(g).sort().join(","));
       if (Object.keys(pool).length <= ids.length) ls(SORTED, "1");
       /* other accounts look again only when something new was set aside */
       ls(HOLD_SEEN, more ? "," + uid + "," : (fromHold ? seen + uid + "," : seen));
     }).catch(function () { /* next page load tries again */ });
   }
+
+  /* The part after the # that the page for one-time codes kept while the visitor logged in or signed up */
+  E.keptHash = function () {
+    var name = "vidlify-link-key:" + location.pathname, value = ss(name) || "";
+    if (value) ss(name, null);
+    return value;
+  };
 
   var syncing = null;
   function vaultStale() {
@@ -903,11 +914,16 @@
     if (!E.ok) {
       say("This browser cannot decrypt files here. Open the link over https in a current browser.", true);
     } else {
-      var inLink = E.findKey(location.hash);
+      var inLink = E.findKey(location.hash) || E.findKey(E.keptHash());
       (inLink ? Promise.resolve() : E.ready).then(function () {
         var first = inLink || E.recall(id);
         if (first) unlock(first, false);
         else { keyForm.classList.remove("hidden"); say("This file has extra security. The key is missing from the link."); }
+      });
+      /* the whole link pasted into the same tab only changes the part after the #, the page does not load again */
+      window.addEventListener("hashchange", function () {
+        var text = E.findKey(location.hash);
+        if (text && !current) unlock(text, false);
       });
     }
   }
