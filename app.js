@@ -1108,6 +1108,8 @@ window.vidlifyTr = tr;
       function runUpload(init) {
         var enc = item.enc;
         item.uploadId = init.upload_id;
+        /* taken off the list while the server was still answering: give the reserved place back */
+        if (item.cancelled) post("/api/upload/" + item.uploadId + "/cancel", {}).catch(function () {});
         if (enc && init.chunk_size !== chunkBytes) throw new Error("Please reload the page and try again.");
         var total = enc ? enc.total : file.size;
         var offset = init.received || 0, tries = 0, lostSince = 0;
@@ -1143,8 +1145,11 @@ window.vidlifyTr = tr;
             if (navigator.onLine === false || err.message === "Connection lost") {
               if (!lostSince) lostSince = Date.now();
               if (Date.now() - lostSince > 23 * 3600 * 1000) throw err;
-              setStatus(item, tr("Waiting for the connection. The upload continues by itself."));
-              return waitOnline().then(next);
+              /* A file that was moved, changed or deleted (or is a folder) fails in the same way: say so, waiting does not help */
+              return file.slice(offset, offset + 1).arrayBuffer().then(function () {
+                setStatus(item, tr("Waiting for the connection. The upload continues by itself."));
+                return waitOnline().then(next);
+              }, function () { throw new Error("The file could not be read."); });
             }
             if (tries >= 30) throw err;
             tries++;
@@ -1559,7 +1564,7 @@ document.addEventListener("submit", function (e) {
   var ua = navigator.userAgent || "", key = "vidlify-app-card", day = 86400000;
   if (!/Android/i.test(ua) || !/Mobile/i.test(ua) || /VidlifyApp|; wv\)|bot|crawl|spider/i.test(ua)) return;
   if (window.top !== window.self || window.matchMedia("(display-mode: standalone)").matches) return;
-  var path = location.pathname.replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/|$)/, "") || "/";
+  var path = location.pathname.replace(/^\/([a-z]{2}(-[a-z]{2})?|fil)(?=\/|$)/, "") || "/";
   if (/^\/(v|f|s|unlock|login|register|forgot|recovery|storage|checkout|admin|report|cancel|app)(\/|$)/.test(path)) return;
   var until = 0;
   try { until = parseInt(localStorage.getItem(key), 10) || 0; } catch (e) { return; }  // cannot remember a "no": do not ask

@@ -1,4 +1,4 @@
-# SHA-256 of the files served by vidlify.to, release 2026-12-28
+# SHA-256 of the files served by vidlify.to, release 2026-12-29
 26808d997bb2958e43d769a9186ab4da07725e439acf66a19c24a0864fa603b3  e2e.js
 656c08b7d69afb2e0b6b848ac37e95f1fc1d3ea2261294f856cc5c1822e417c0  e2e-sw.js
-b380670c6f767809d852da3dd99a586fe4c07ff22277a245adbb1faf81a65250  app.js
+3836823123df2c3f5d992f7264e37ed2020e72116f164d763b90aef28fe43a7b  app.js
