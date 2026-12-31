@@ -120,16 +120,41 @@ self.addEventListener("message", function (event) {
   if (port) port.postMessage({ ready: true, v: VER });
 });
 
+/* The browser stops a worker that has nothing to do and starts it again without what it was told. The page still
+   knows it: ask, and wait a moment for its "e2e-play" message. */
+function findPlayer(token) {
+  if (players.has(token)) return Promise.resolve(players.get(token));
+  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (pages) {
+    pages.forEach(function (c) { c.postMessage({ type: "e2e-again", token: token }); });
+    var tries = 0;
+    return new Promise(function (res) {
+      (function look() {
+        if (players.has(token) || ++tries > 60) res(players.get(token)); else setTimeout(look, 100);
+      })();
+    });
+  });
+}
+
+/* One encrypted piece. A short outage (another network, a server restart) must not end the video. */
+function loadPiece(p, from, to, whole, tries) {
+  return fetch(p.url, { headers: { Range: "bytes=" + from + "-" + to }, credentials: "same-origin" }).then(function (r) {
+    if (r.status !== 206 && !(r.status === 200 && whole)) { var e = new Error("piece " + r.status); e.final = r.status < 500; throw e; }
+    return r.arrayBuffer();
+  }).then(function (buf) {
+    if (buf.byteLength !== to - from + 1) throw new Error("piece cut off");
+    return buf;
+  }).catch(function (err) {
+    if (err.final || tries >= 5) throw err;
+    return new Promise(function (res) { setTimeout(res, 500 * Math.pow(2, tries)); }).then(function () { return loadPiece(p, from, to, whole, tries + 1); });
+  });
+}
+
 function plainPiece(p, index) {
   var hit = p.cache.get(index);
   if (hit) return hit;
   var count = Math.max(1, Math.ceil(p.total / p.chunk));
   var from = index * p.chunk, to = Math.min(p.total, from + p.chunk) - 1;
-  var job = fetch(p.url, { headers: { Range: "bytes=" + from + "-" + to }, credentials: "same-origin" })
-    .then(function (r) {
-      if (r.status !== 206 && !(r.status === 200 && count === 1)) throw new Error("piece " + r.status);
-      return r.arrayBuffer();
-    })
+  var job = loadPiece(p, from, to, count === 1, 0)
     .then(function (buf) {
       return p.key.then(function (key) {
         return crypto.subtle.decrypt({ name: "AES-GCM", iv: playIv(index), additionalData: playAad(index, index === count - 1) }, key, buf);
@@ -154,16 +179,17 @@ self.addEventListener("fetch", function (event) {
   var url = new URL(event.request.url);
   var m = /^\/e2e-play\/([A-Za-z0-9_-]{8,40})\/media$/.exec(url.pathname);
   if (!m) return;
-  var p = players.get(m[1]);
-  if (!p) { event.respondWith(new Response("Reload the page to play this file again.", { status: 404 })); return; }
-  p.seen = Date.now();
-  event.respondWith(mediaOk(p).then(function (ok) {
-    if (ok) return mediaResponse(p, event.request);
-    players.delete(m[1]);
-    if (p.port) { try { p.port.postMessage({ refused: true, v: VER }); } catch (e) { /* page is gone */ } }
-    return new Response("This file cannot be played here.", { status: 415, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
-  }, function () {
-    return new Response("This part could not be loaded.", { status: 502, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+  event.respondWith(findPlayer(m[1]).then(function (p) {
+    if (!p) return new Response("Reload the page to play this file again.", { status: 404 });
+    p.seen = Date.now();
+    return mediaOk(p).then(function (ok) {
+      if (ok) return mediaResponse(p, event.request);
+      players.delete(m[1]);
+      if (p.port) { try { p.port.postMessage({ refused: true, v: VER }); } catch (e) { /* page is gone */ } }
+      return new Response("This file cannot be played here.", { status: 415, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+    }, function () {
+      return new Response("This part could not be loaded.", { status: 502, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+    });
   }));
 });
 

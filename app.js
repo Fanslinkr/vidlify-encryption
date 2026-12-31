@@ -24,6 +24,11 @@ window.vidlifyTr = tr;
   if (langPick) {
     document.addEventListener("click", function (e) { if (langPick.open && !langPick.contains(e.target)) langPick.open = false; });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && langPick.open) { langPick.open = false; langPick.querySelector("summary").focus(); } });
+    /* the key of an encrypted file or folder is only in the address: another language keeps it */
+    langPick.addEventListener("click", function (e) {
+      var a = e.target.closest("a[href]");
+      if (a && location.hash.length > 20) a.hash = location.hash;
+    });
   }
 
   var navToggle = document.querySelector(".nav-toggle");
@@ -560,7 +565,7 @@ window.vidlifyTr = tr;
       var fIn = form.querySelector('input[name="folder"]');
       if (fIn) fIn.disabled = !same;
       var tgt = document.querySelector(".up-target");
-      if (tgt) tgt.hidden = !same;
+      if (tgt) tgt.classList.toggle("hidden", !same);
       var quota = document.querySelector(".up-head .quota");
       if (quota) quota.hidden = spaceSel.value !== "me";
       if (initial && spaceSel.value === "me") return;
@@ -661,7 +666,8 @@ window.vidlifyTr = tr;
       if (!isFinite(sec) || sec < 0) return "";
       if (sec < 60) return Math.ceil(sec) + " s";
       if (sec < 3600) return Math.ceil(sec / 60) + " min";
-      return Math.floor(sec / 3600) + " h " + Math.round((sec % 3600) / 60) + " min";
+      var min = Math.round(sec / 60);
+      return Math.floor(min / 60) + " h " + min % 60 + " min";
     }
     function esc(text) {
       var d = document.createElement("div");
@@ -991,6 +997,24 @@ window.vidlifyTr = tr;
       });
     }
 
+    /* The short requests before and after the data: without a connection they wait like the data does, so one
+       short outage does not fail every file that is left in the list. An answer of the server ends it. An error
+       page without a message of ours (502, 521, ...) comes from the proxy in front while the server restarts. */
+    function patient(item, send, since, saving) {
+      return send().catch(function (err) {
+        var data = err.data || {}, busy = data.received === -1;   /* the first "finish" is still being saved */
+        var lost = !err.status || (err.status >= 502 && !data.error);
+        since = since || Date.now();
+        saving = busy ? saving || Date.now() : 0;
+        if (!(busy || lost) || item.cancelled || Date.now() - since > 23 * 3600 * 1000 || (busy && Date.now() - saving > 600000)) throw err;
+        if (!busy) setStatus(item, tr("Waiting for the connection. The upload continues by itself."));
+        return (busy ? wait(3000) : waitOnline()).then(function () {
+          if (item.cancelled) throw err;
+          return patient(item, send, since, saving);
+        });
+      });
+    }
+
     var speed = { samples: [], value: 0 };
     function trackSpeed(totalLoaded) {
       var t = Date.now();
@@ -1014,6 +1038,18 @@ window.vidlifyTr = tr;
       document.title = (running ? pct + "% · " : "") + baseTitle;
     }
     var baseTitle = document.title;
+
+    /* true when no other tab of this browser is uploading the same file right now. Such an upload is not taken
+       over: its settings (a password, a folder) would change, and Cancel here would end it over there. */
+    function firstTab(item) {
+      if (!navigator.locks) return Promise.resolve(true);
+      return new Promise(function (resolve) {
+        navigator.locks.request("vidlify-upload:" + item.file.size + ":" + item.file.name, { ifAvailable: true }, function (lock) {
+          resolve(!!lock);
+          return lock ? new Promise(function (done) { item.unlock = done; }) : null;
+        }).catch(function () { resolve(true); });
+      });
+    }
 
     function uploadItem(item) {
       var file = item.file;
@@ -1065,10 +1101,12 @@ window.vidlifyTr = tr;
       var flow = prep.then(function (enc) {
         item.enc = enc;
         /* An unfinished upload of the same file (closed tab, long outage): go on where it stopped */
-        var resume = (enc || isGuest) ? Promise.resolve(null) :
-          post("/api/upload/resume", initBody(null)).then(function (r) {
-            return r && r.upload_id ? r : null;
-          }, function () { return null; });
+        item.noResume = !!enc || isGuest;
+        var resume = item.noResume ? Promise.resolve(null) : firstTab(item).then(function (first) {
+          return first ? post("/api/upload/resume", initBody(null)) : null;
+        }).then(function (r) {
+          return r && r.upload_id ? r : null;
+        }, function () { return null; });
         return resume.then(function (found) {
           if (found) { setStatus(item, tr("Continuing your earlier upload")); return found; }
           return startUpload(enc);
@@ -1078,7 +1116,13 @@ window.vidlifyTr = tr;
       });
 
       function startUpload(enc) {
-        return post("/api/upload/init", initBody(enc));
+        /* the same number on every try: the server lets go of the place of a try whose answer got lost */
+        var start = Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+        return patient(item, function () {
+          var body = initBody(enc);
+          body.start = start;
+          return post("/api/upload/init", body);
+        });
       }
 
       /* The settings of the form: for a new upload and for one that goes on (it takes them over) */
@@ -1086,6 +1130,9 @@ window.vidlifyTr = tr;
         var prev = enc ? null : previewOf(item);
         return {
           name: enc ? "encrypted.bin" : file.name, size: enc ? enc.total : file.size,
+          /* tells a changed file of the same size from the one an earlier upload began with. A browser that does
+             not know the time says "now": then nothing is sent */
+          modified: enc || Math.abs(Date.now() - file.lastModified) < 1000 ? 0 : file.lastModified,
           visibility: (form.querySelector('[name="visibility"]:checked') || form.querySelector('[name="visibility"]')).value,
           as_file: enc ? true : setting(item, "as_file") === true,
           video_download: setting(item, "video_download") === true,
@@ -1163,7 +1210,7 @@ window.vidlifyTr = tr;
       return flow.then(function () {
         setStatus(item, tr("Saving"));
         item.row.querySelector(".up-side").innerHTML = '<span class="up-spinner"></span>';
-        return finish(item);
+        return patient(item, function () { return finish(item); });
       }).then(function (res) {
         item.state = "done";
         item.row.dataset.state = "done";
@@ -1223,7 +1270,10 @@ window.vidlifyTr = tr;
         setError(item, err.message || tr("Upload failed."));
         if (err.data && err.data.upgrade) addUpgrade(item, "", err.data.upgrade);
         item.row.querySelector(".up-side").innerHTML = "";
-      }).then(updateTotal);
+      }).then(function () {
+        if (item.unlock) item.unlock();
+        updateTotal();
+      });
     }
 
     input.addEventListener("change", function () { addFiles(input.files); input.value = ""; });
@@ -1297,6 +1347,15 @@ window.vidlifyTr = tr;
 
     window.addEventListener("beforeunload", function (e) {
       if (running) { e.preventDefault(); e.returnValue = ""; }
+    });
+    /* An encrypted or anonymous upload cannot go on after this page is gone: give its reserved place back */
+    window.addEventListener("pagehide", function (e) {
+      if (e.persisted) return;
+      items.forEach(function (i) {
+        if (i.state !== "uploading" || !i.noResume || !i.uploadId) return;
+        fetch("/api/upload/" + i.uploadId + "/cancel", { method: "POST", credentials: "same-origin", keepalive: true,
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Requested-With": "XMLHttpRequest" }, body: "{}" }).catch(function () {});
+      });
     });
   }
 
@@ -1374,7 +1433,7 @@ window.vidlifyTr = tr;
     var finished = {}, lastReload = Date.now();
     var busy = function () {
       var a = document.activeElement;
-      return (moveDlg && moveDlg.open) || document.querySelector("details.pop[open]") ||
+      return document.querySelector("dialog[open], details.pop[open]") ||
         (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT"));
     };
     var maybeReload = function () {
@@ -1415,6 +1474,13 @@ window.vidlifyTr = tr;
             if (barEl) barEl.style.width = v.progress + "%";
             if (textEl) textEl.textContent = tr((v.status === "queued" ? "Queued, " : "Converting, ") + v.progress + "%");
           });
+          /* not in the answer: deleted in another tab, or a file that could not be converted and stays a file */
+          if (data.videos) ids = ids.filter(function (id) {
+            if (data.videos[id] || finished[id]) return !finished[id];
+            done = true;
+            finished[id] = "gone";
+            return false;
+          });
           if (done && reloadWhenReady) { window.location.reload(); return; }
           // Dashboard: one reload once every video on the page is done (at most every 20 s while others still
           // convert), never while the user is typing or has the move dialog open
@@ -1425,6 +1491,46 @@ window.vidlifyTr = tr;
     };
     setTimeout(poll, reloadWhenReady ? 1500 : 2500);
   }
+
+  /* A second click on Send while the answer is still on its way made a second ticket, report or team. The same
+     form with the same content goes out once in 8 seconds. On window, so every other script has had its say. */
+  window.addEventListener("submit", function (e) {
+    var f = e.target, b = e.submitter;
+    if (e.defaultPrevented || !f || String(f.method).toLowerCase() !== "post" || !window.FormData || !window.URLSearchParams) return;
+    var key = new URLSearchParams(new FormData(f)).toString() + "|" + (b ? b.name + "=" + b.value + "|" + (b.getAttribute("formaction") || "") : "");
+    if (f.vlSent && f.vlSent.key === key && Date.now() - f.vlSent.at < 8000) { e.preventDefault(); return; }
+    f.vlSent = { key: key, at: Date.now() };
+  });
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) Array.prototype.forEach.call(document.forms, function (f) { f.vlSent = null; });
+  });
+
+  /* After Back or a reload the browser puts old choices into the forms without telling the scripts: a hidden
+     field stayed hidden, a price stayed the one of the default. Tell them. A script may answer by changing
+     other fields, those get the visitor's own choice back. */
+  window.addEventListener("pageshow", function (e) {
+    var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+    if (e.persisted || !nav || (nav.type !== "back_forward" && nav.type !== "reload")) return;
+    var isTick = function (c) { return c.type === "checkbox" || c.type === "radio"; };
+    var all = [];
+    Array.prototype.forEach.call(document.querySelectorAll("main input, main select, main textarea"), function (c) {
+      if (/^(hidden|file|password|submit|button)$/.test(c.type) || c.disabled || c.matches("[data-autosubmit]")) return;
+      var moved = isTick(c) ? c.checked !== c.defaultChecked : c.tagName === "SELECT"
+        ? Array.prototype.some.call(c.options, function (o) { return o.defaultSelected; }) ? !c.options[c.selectedIndex] || !c.options[c.selectedIndex].defaultSelected : c.selectedIndex > 0
+        : c.value !== c.defaultValue;
+      all.push({ c: c, was: isTick(c) ? c.checked : c.value, moved: moved });
+    });
+    if (!all.some(function (x) { return x.moved; })) return;
+    [0, 1].forEach(function (round) {
+      all.forEach(function (x) {
+        var c = x.c, lost = (isTick(c) ? c.checked : c.value) !== x.was;
+        if (lost) { if (isTick(c)) c.checked = x.was; else c.value = x.was; }
+        if (!lost && (round || !x.moved || (c.type === "radio" && !c.checked))) return;
+        c.dispatchEvent(new Event("input", { bubbles: true }));
+        c.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+  });
 
   // Log out: jobs of the free tools that this browser remembers belong to the account that leaves
   document.addEventListener("submit", function (e) {

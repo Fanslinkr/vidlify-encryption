@@ -426,6 +426,13 @@
   window.addEventListener("pageshow", function (ev) {
     if (ev.persisted) Array.prototype.forEach.call(document.querySelectorAll("form[data-pw]"), restoreForm);
   });
+  /* Name or password changed after they were turned into keys, but before the form was sent (question answered
+     with no, sign-up check still running): the next submit has to do it again. */
+  document.addEventListener("input", function (e) {
+    var form = e.target && e.target.form;
+    if (form && form.dataset.pwDone === "1") restoreForm(form);
+    else if (form && form.dataset.pwDone === "0") form.dataset.pwDone = "again";
+  });
   if (subtle) document.addEventListener("submit", function (e) {
     var form = e.target;
     var mode = form && form.dataset && form.dataset.pw;
@@ -449,6 +456,7 @@
     e.stopImmediatePropagation();
     var btn = form.querySelector("button[type=submit]");
     if (btn) btn.disabled = true;
+    form.dataset.pwDone = "0";
     var keys = {};
     var work = Promise.all(fields.map(function (el) {
       return E.passwordKeys(name, el.value).then(function (k) { keys[el.name] = k; });
@@ -476,6 +484,12 @@
       });
     });
     work.then(function () {
+      if (form.dataset.pwDone === "again") {
+        if (btn) btn.disabled = false;
+        restoreForm(form);
+        if (form.requestSubmit) form.requestSubmit(); else form.submit();
+        return;
+      }
       fields.forEach(function (el) { el.setAttribute("data-pw-name", el.name); el.removeAttribute("name"); });
       form.dataset.pwDone = "1";
       if (btn) btn.disabled = false;
@@ -541,8 +555,18 @@
     if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
     return bytes + " B";
   }
+  /* A name the uploader chose, for the page: no invisible characters, so no right to left override that makes
+     "photo[RLO]gpj.exe" look like a picture. The server does the same for files it can read. */
+  E.showName = function (name) {
+    return String(name || "").replace(/[\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]+/g, "");
+  };
+  /* a long name is cut like on the server: the extension stays, and no half character at the end */
+  E.cutName = function (name) {
+    var ext = (/\.[^.\s]{1,12}$/.exec(name) || [""])[0];
+    return name.length > 200 ? name.slice(0, 200 - ext.length).replace(/[\ud800-\udbff]$/, "") + ext : name;
+  };
   function cleanName(name) {
-    return String(name || "file").replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_").slice(0, 200) || "file";
+    return E.cutName((E.showName(name) || "file").replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_")) || "file";
   }
 
   /* Files that play right on the page: only these media types, each one file that holds everything it needs.
@@ -617,7 +641,11 @@
       var end = Math.min(total, start + chunk) - 1;
       return fetch(box.dataset.url, { headers: { Range: "bytes=" + start + "-" + end }, credentials: "same-origin" })
         .then(function (r) {
-          if (r.status !== 206 && !(r.status === 200 && count === 1)) throw new Error("The server did not send this part (" + r.status + ").");
+          if (r.status !== 206 && !(r.status === 200 && count === 1)) {
+            var e = new Error("The server did not send this part (" + r.status + ").");
+            e.final = r.status < 500;
+            throw e;
+          }
           return r.arrayBuffer();
         })
         .then(function (buf) {
@@ -625,8 +653,9 @@
           return buf;
         })
         .catch(function (err) {
-          if ((tries || 0) >= 3) throw err;
-          return new Promise(function (res) { setTimeout(res, 800 * ((tries || 0) + 1)); })
+          /* without the server (outage, restart) it waits about 80 seconds: a large download cannot be continued later */
+          if ((tries || 0) >= (err.final ? 3 : 14)) throw err instanceof TypeError ? new Error("The download failed.") : err;
+          return new Promise(function (res) { setTimeout(res, Math.min(10000, 800 * ((tries || 0) + 1))); })
             .then(function () { return fetchChunk(i, (tries || 0) + 1); });
         });
     };
@@ -747,6 +776,12 @@
           };
           w.postMessage(msg, [ch.port2]);
           keepAlive = setInterval(function () { try { w.postMessage(msg); } catch (e) { /* worker replaced */ } }, 5000);
+          /* a worker the browser stopped and started again asks for this file once more */
+          navigator.serviceWorker.addEventListener("message", function (ev) {
+            var d = ev.data || {};
+            if (d.type === "e2e-again" && d.token === token && ev.source) { w = ev.source; w.postMessage(msg); }
+          });
+          navigator.serviceWorker.startMessages();
         });
       }).then(function () {
         mountPlayer(kind, function (box2) {
@@ -766,9 +801,9 @@
       return E.importText(text).then(function (key) {
         return E.decryptMeta(key, box.dataset.meta).then(function (meta) {
           current = { text: text, key: key, meta: meta };
-          nameEl.textContent = meta.n || tr("file");
+          nameEl.textContent = E.showName(meta.n) || tr("file");
           if (meta.n) nameEl.setAttribute("translate", "no"); /* a name the uploader chose, not a text of ours */
-          document.title = (meta.n || tr("file")) + " · " + box.dataset.site;
+          document.title = (E.showName(meta.n) || tr("file")) + " · " + box.dataset.site;
           infoEl.textContent = fmtSize(meta.s || 0) + (meta.t ? ", " + meta.t : "");
           keyForm.classList.add("hidden");
           dlBtn.classList.remove("hidden");
@@ -936,7 +971,7 @@
       E.importText(text).then(function (key) { return E.decryptMeta(key, row.dataset.encMeta); }).then(function (meta) {
         var title = row.querySelector("[data-enc-title]");
         var placeholder = title && title.textContent.trim();
-        if (title && (placeholder === "Encrypted file" || placeholder === tr("Encrypted file"))) title.textContent = meta.n || placeholder;
+        if (title && (placeholder === "Encrypted file" || placeholder === tr("Encrypted file"))) title.textContent = E.showName(meta.n) || placeholder;
         if (hint) hint.textContent = meta.t || "";
         Array.prototype.forEach.call(row.querySelectorAll("a[data-enc-link]"), function (a) { a.href = a.href.split("#")[0] + "#" + text; });
         Array.prototype.forEach.call(row.querySelectorAll("[data-copy-text]"), function (b) {
